@@ -722,6 +722,11 @@ impl DirectWriteState {
                 0.0,
             )?;
             let width = px(renderer_context.width);
+            runs.sort_by(|a, b| {
+                let ax = a.glyphs.first().map_or(0.0, |g| g.position.x.as_f32());
+                let bx = b.glyphs.first().map_or(0.0, |g| g.position.x.as_f32());
+                ax.total_cmp(&bx)
+            });
 
             Ok(LineLayout {
                 font_size,
@@ -1595,7 +1600,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
     fn DrawGlyphRun(
         &self,
         clientdrawingcontext: *const ::core::ffi::c_void,
-        _baselineoriginx: f32,
+        baselineoriginx: f32,
         _baselineoriginy: f32,
         _measuringmode: DWRITE_MEASURING_MODE,
         glyphrun: *const DWRITE_GLYPH_RUN,
@@ -1680,9 +1685,14 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             )?
         };
 
+        let is_rtl = (glyphrun.bidiLevel & 1) != 0;
         let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
         let mut utf16_idx = desc.textPosition as usize;
+        if utf16_idx < context.index_converter.utf16_ix {
+            context.index_converter = StringIndexConverter::new(context.index_converter.text);
+        }
         let mut glyph_idx = 0;
+        let mut x = baselineoriginx;
         let mut glyphs = Vec::with_capacity(glyph_count);
         for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
             context.index_converter.advance_to_utf16_ix(utf16_idx);
@@ -1696,18 +1706,28 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 let is_emoji =
                     color_font && is_color_glyph(font_face, id, &context.components.factory);
                 let this_glyph_idx = glyph_idx + cluster_glyph_idx;
+                let glyph_x = if is_rtl {
+                    x -= glyph_advances[this_glyph_idx];
+                    x - glyph_offsets[this_glyph_idx].advanceOffset
+                } else {
+                    let gx = x + glyph_offsets[this_glyph_idx].advanceOffset;
+                    x += glyph_advances[this_glyph_idx];
+                    gx
+                };
                 glyphs.push(ShapedGlyph {
                     id,
-                    position: point(
-                        px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
-                        px(-glyph_offsets[this_glyph_idx].ascenderOffset),
-                    ),
+                    position: point(px(glyph_x), px(-glyph_offsets[this_glyph_idx].ascenderOffset)),
                     index: context.index_converter.utf8_ix,
                     is_emoji,
                 });
-                context.width += glyph_advances[this_glyph_idx];
             }
             glyph_idx += cluster_glyph_count;
+        }
+        if is_rtl {
+            glyphs.reverse();
+            context.width = context.width.max(baselineoriginx);
+        } else {
+            context.width = context.width.max(x);
         }
         context.runs.push(ShapedRun { font_id, glyphs });
         Ok(())

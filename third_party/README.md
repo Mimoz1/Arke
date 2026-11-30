@@ -187,6 +187,14 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   Gothic in an order per UI language), which covered no other language. Font names are still read in the user's locale, and no font cache depends on the layout
   locale. The user locale is kept without the buffer's trailing NULs, so it compares equal to the
   same name passed in. Worth offering upstream with the gpui-pre half.
+- RTL and BiDi glyph runs (`src/direct_write.rs` `TextRenderer_Impl::DrawGlyphRun` and
+  `layout_line_without_separators`): upstream ignored DirectWrite's `baselineoriginx` and
+  `bidiLevel`, advancing `context.width` left-to-right for every run. For RTL runs
+  (`bidiLevel & 1 != 0`), `baselineoriginx` is the run's right edge and DirectWrite emits glyphs
+  in logical order advancing right-to-left (`-advance`, `-advanceOffset`), so `DrawGlyphRun` now
+  places glyphs from `baselineoriginx`, reverses RTL runs into visual left-to-right order, and
+  `layout_line_without_separators` sorts the collected runs by their leftmost glyph's `position.x`.
+  Worth offering upstream.
 
 ## gpui-pre 0.3.11
 
