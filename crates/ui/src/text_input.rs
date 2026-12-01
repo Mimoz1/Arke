@@ -418,36 +418,113 @@ impl TextInput {
         cx.notify();
     }
 
+    fn is_rtl_at(&self, offset: usize) -> bool {
+        if self.masked {
+            return false;
+        }
+        let offset = offset.min(self.content.len());
+        let dir = |c: char| -> Option<bool> {
+            if matches!(
+                c,
+                '\u{0590}'..='\u{05FF}'
+                    | '\u{0600}'..='\u{06FF}'
+                    | '\u{0700}'..='\u{074F}'
+                    | '\u{0750}'..='\u{077F}'
+                    | '\u{0780}'..='\u{07BF}'
+                    | '\u{07C0}'..='\u{07FF}'
+                    | '\u{08A0}'..='\u{08FF}'
+                    | '\u{FB50}'..='\u{FDFF}'
+                    | '\u{FE70}'..='\u{FEFF}'
+            ) {
+                Some(true)
+            } else if c.is_alphabetic() {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        if let Some(rtl) = self.content[offset..].chars().find_map(dir) {
+            return rtl;
+        }
+        self.content[..offset].chars().rev().find_map(dir).unwrap_or(false)
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
+            let cursor = self.cursor_offset();
+            let target = if self.is_rtl_at(cursor) {
+                self.next_boundary(cursor)
+            } else {
+                self.previous_boundary(cursor)
+            };
+            self.move_to(target, window, cx);
         } else {
-            self.move_to(self.selected_range.start, window, cx);
+            let target = if self.is_rtl_at(self.selected_range.start) {
+                self.selected_range.end
+            } else {
+                self.selected_range.start
+            };
+            self.move_to(target, window, cx);
         }
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), window, cx);
+            let cursor = self.cursor_offset();
+            let target = if self.is_rtl_at(cursor) {
+                self.previous_boundary(cursor)
+            } else {
+                self.next_boundary(cursor)
+            };
+            self.move_to(target, window, cx);
         } else {
-            self.move_to(self.selected_range.end, window, cx);
+            let target = if self.is_rtl_at(self.selected_range.start) {
+                self.selected_range.start
+            } else {
+                self.selected_range.end
+            };
+            self.move_to(target, window, cx);
         }
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor_offset()), window, cx);
+        let cursor = self.cursor_offset();
+        let target = if self.is_rtl_at(cursor) {
+            self.next_boundary(cursor)
+        } else {
+            self.previous_boundary(cursor)
+        };
+        self.select_to(target, window, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor_offset()), window, cx);
+        let cursor = self.cursor_offset();
+        let target = if self.is_rtl_at(cursor) {
+            self.previous_boundary(cursor)
+        } else {
+            self.next_boundary(cursor)
+        };
+        self.select_to(target, window, cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.previous_word(self.cursor_offset()), window, cx);
+        let cursor = self.cursor_offset();
+        let target = if self.is_rtl_at(cursor) {
+            self.next_word(cursor)
+        } else {
+            self.previous_word(cursor)
+        };
+        self.move_to(target, window, cx);
     }
 
     fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.next_word(self.cursor_offset()), window, cx);
+        let cursor = self.cursor_offset();
+        let target = if self.is_rtl_at(cursor) {
+            self.previous_word(cursor)
+        } else {
+            self.next_word(cursor)
+        };
+        self.move_to(target, window, cx);
     }
 
     fn select_word_left(
@@ -456,7 +533,13 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.previous_word(self.cursor_offset()), window, cx);
+        let cursor = self.cursor_offset();
+        let target = if self.is_rtl_at(cursor) {
+            self.next_word(cursor)
+        } else {
+            self.previous_word(cursor)
+        };
+        self.select_to(target, window, cx);
     }
 
     fn select_word_right(
@@ -465,7 +548,13 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.next_word(self.cursor_offset()), window, cx);
+        let cursor = self.cursor_offset();
+        let target = if self.is_rtl_at(cursor) {
+            self.previous_word(cursor)
+        } else {
+            self.next_word(cursor)
+        };
+        self.select_to(target, window, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,9 +788,11 @@ impl TextInput {
             return false;
         }
         let x = position.x - bounds.left() + self.scroll_x;
-        let from = line.x_for_index(self.display_offset(self.selected_range.start));
-        let to = line.x_for_index(self.display_offset(self.selected_range.end));
-        x >= from && x <= to
+        let start = self.display_offset(self.selected_range.start);
+        let end = self.display_offset(self.selected_range.end);
+        line.selection_ranges(start..end)
+            .into_iter()
+            .any(|(from, to)| x >= from && x <= to)
     }
 
     /// Right-click: keeps the selection when it lands on it, otherwise puts the caret there (like
@@ -1186,7 +1277,7 @@ struct TextElement {
 struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
     scroll_x: Pixels,
 }
 
@@ -1305,7 +1396,7 @@ impl Element for TextElement {
         let left = bounds.left() - scroll_x;
         let (selection, cursor) = if selected_range.is_empty() {
             (
-                None,
+                Vec::new(),
                 Some(fill(
                     Bounds::new(
                         point(left + cursor_pos, bounds.top()),
@@ -1315,16 +1406,20 @@ impl Element for TextElement {
                 )),
             )
         } else {
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(left + line.x_for_index(selected_range.start), bounds.top()),
-                        point(left + line.x_for_index(selected_range.end), bounds.bottom()),
-                    ),
-                    theme::text_selection(),
-                )),
-                None,
-            )
+            let quads = line
+                .selection_ranges(selected_range)
+                .into_iter()
+                .map(|(from, to)| {
+                    fill(
+                        Bounds::from_corners(
+                            point(left + from, bounds.top()),
+                            point(left + to, bounds.bottom()),
+                        ),
+                        theme::text_selection(),
+                    )
+                })
+                .collect();
+            (quads, None)
         };
         PrepaintState {
             line: Some(line),
@@ -1372,7 +1467,7 @@ impl Element for TextElement {
             size(bounds.size.width + caret_width(), bounds.size.height),
         );
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
-            if let Some(selection) = prepaint.selection.take() {
+            for selection in prepaint.selection.drain(..) {
                 window.paint_quad(selection);
             }
             if let Err(err) = line.paint(

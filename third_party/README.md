@@ -245,6 +245,11 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   line wrappers' char width caches are emptied (the pool's entries stay, since handles out of it
   put their cache back under the same key). Arke calls it with `win::text_locale` when the UI
   language is applied (`crates/app/src/lib.rs` `apply_language`).
+- RTL `LineLayout` caret/hit-testing (`src/text_system/line_layout.rs` `LineLayout::x_for_index` and
+  `closest_index_for_x`): when glyphs are not in monotonic LTR byte order, `x_for_index` and
+  `closest_index_for_x` now partition visual glyphs into directional runs so RTL clusters map
+  logical indices to their right edge (`leading_x`) and cluster ends to their left edge
+  (`trailing_x`). Worth offering upstream.
 
 The test platform, which only builds with the `test-support` feature:
 

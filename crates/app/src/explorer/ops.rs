@@ -65,6 +65,16 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // the list's Tab, which switches panes (#310).
         KeyBinding::new("tab", RenameNext, Some("RenameBox")),
         KeyBinding::new("shift-tab", RenamePrev, Some("RenameBox")),
+        // Keep vertical/page navigation keys from bubbling out of the rename box to `FileList`
+        // (`TextInput` propagates `up`/`down` when its edit menu is closed).
+        KeyBinding::new("up", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("down", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("shift-up", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("shift-down", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("pageup", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("pagedown", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("shift-pageup", gpui::NoAction, Some("RenameBox")),
+        KeyBinding::new("shift-pagedown", gpui::NoAction, Some("RenameBox")),
     ]);
 }
 

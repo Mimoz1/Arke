@@ -58,6 +58,86 @@ pub struct ShapedGlyph {
 }
 
 impl LineLayout {
+    fn is_ltr(&self) -> bool {
+        let mut prev = 0;
+        for run in &self.runs {
+            for glyph in &run.glyphs {
+                if glyph.index < prev {
+                    return false;
+                }
+                prev = glyph.index;
+            }
+        }
+        true
+    }
+
+    /// Returns visual glyphs as `(index, left_x, right_x, is_rtl, end_index)` in left-to-right order.
+    fn visual_clusters(&self) -> Vec<(usize, Pixels, Pixels, bool, usize)> {
+        let mut raw = Vec::new();
+        for run in &self.runs {
+            for glyph in &run.glyphs {
+                raw.push((glyph.index, glyph.position.x));
+            }
+        }
+        let n = raw.len();
+        if n == 0 {
+            return Vec::new();
+        }
+
+        // Merge consecutive glyphs belonging to the same cluster (`index`),
+        // keeping the cluster's `[left_x, right_x]` span.
+        let mut spans: Vec<(usize, Pixels, Pixels)> = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            let idx = raw[i].0;
+            let lx = raw[i].1;
+            let mut j = i + 1;
+            while j < n && raw[j].0 == idx {
+                j += 1;
+            }
+            let rx = if j < n { raw[j].1 } else { self.width };
+            spans.push((idx, lx, rx));
+            i = j;
+        }
+        let n = spans.len();
+
+        // Collect sorted unique cluster start indices to find the logical end of any cluster.
+        let mut sorted_indices: Vec<usize> = spans.iter().map(|s| s.0).collect();
+        sorted_indices.sort_unstable();
+        sorted_indices.dedup();
+        let next_logical = |idx: usize| -> usize {
+            let pos = sorted_indices.partition_point(|&i| i <= idx);
+            sorted_indices.get(pos).copied().unwrap_or(self.len)
+        };
+
+        // Mark glyphs in decreasing-index runs as RTL.
+        let mut is_rtl = vec![false; n];
+        let mut i = 0;
+        while i < n {
+            let mut j = i + 1;
+            while j < n && spans[j].0 == spans[i].0 {
+                j += 1;
+            }
+            if j < n && spans[j].0 < spans[i].0 {
+                for k in i..=j {
+                    is_rtl[k] = true;
+                }
+                let mut t = j + 1;
+                while t < n && spans[t].0 == spans[j].0 {
+                    is_rtl[t] = true;
+                    t += 1;
+                }
+            }
+            i = j;
+        }
+
+        let mut out = Vec::with_capacity(n);
+        for (idx_pos, &(idx, lx, rx)) in spans.iter().enumerate() {
+            out.push((idx, lx, rx, is_rtl[idx_pos], next_logical(idx)));
+        }
+        out
+    }
+
     /// The index for the character at the given x coordinate
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {
@@ -77,6 +157,31 @@ impl LineLayout {
     /// closest_index_for_x returns the character boundary closest to the given x coordinate
     /// (e.g. to handle aligning up/down arrow keys)
     pub fn closest_index_for_x(&self, x: Pixels) -> usize {
+        if !self.is_ltr() {
+            let clusters = self.visual_clusters();
+            if clusters.is_empty() {
+                return 0;
+            }
+            if x <= px(0.) {
+                let (idx, _, _, is_rtl, end_idx) = clusters[0];
+                return if is_rtl { end_idx } else { idx };
+            }
+            if x >= self.width {
+                let (idx, _, _, is_rtl, end_idx) = clusters[clusters.len() - 1];
+                return if is_rtl { idx } else { end_idx };
+            }
+            for &(idx, lx, rx, is_rtl, end_idx) in &clusters {
+                if x <= rx {
+                    let closer_left = (x - lx) < (rx - x);
+                    return match (is_rtl, closer_left) {
+                        (false, true) | (true, false) => idx,
+                        (false, false) | (true, true) => end_idx,
+                    };
+                }
+            }
+            return self.len;
+        }
+
         let mut prev_index = 0;
         let mut prev_x = px(0.);
 
@@ -107,6 +212,28 @@ impl LineLayout {
 
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
+        if !self.is_ltr() {
+            let clusters = self.visual_clusters();
+            if clusters.is_empty() {
+                return px(0.);
+            }
+            for &(idx, lx, rx, is_rtl, _) in &clusters {
+                if idx == index {
+                    return if is_rtl { rx } else { lx };
+                }
+            }
+            // No exact cluster start (e.g. `index == self.len` or inside a cluster):
+            // use the trailing edge of the largest cluster start `< index`.
+            if let Some(&(_, lx, rx, is_rtl, _)) = clusters
+                .iter()
+                .filter(|&&(idx, ..)| idx < index)
+                .max_by_key(|&&(idx, ..)| idx)
+            {
+                return if is_rtl { lx } else { rx };
+            }
+            return px(0.);
+        }
+
         for run in &self.runs {
             for glyph in &run.glyphs {
                 if glyph.index >= index {
@@ -115,6 +242,31 @@ impl LineLayout {
             }
         }
         self.width
+    }
+
+    /// Visual `(left_x, right_x)` selection highlight spans for `range`, handling BiDi/RTL runs.
+    pub fn selection_ranges(&self, range: Range<usize>) -> Vec<(Pixels, Pixels)> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        if self.is_ltr() {
+            let start_x = self.x_for_index(range.start);
+            let end_x = self.x_for_index(range.end);
+            return vec![(start_x.min(end_x), start_x.max(end_x))];
+        }
+        let mut rects: Vec<(Pixels, Pixels)> = Vec::new();
+        for (idx, lx, rx, _, end_idx) in self.visual_clusters() {
+            if idx < range.end && end_idx > range.start {
+                if let Some(last) = rects.last_mut()
+                    && (lx - last.1).abs() < px(0.01)
+                {
+                    last.1 = last.1.max(rx);
+                } else {
+                    rects.push((lx, rx));
+                }
+            }
+        }
+        rects
     }
 
     /// The corresponding Font at the given index
