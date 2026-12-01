@@ -449,14 +449,24 @@ impl TextInput {
         self.content[..offset].chars().rev().find_map(dir).unwrap_or(false)
     }
 
+    fn visual_step(&self, offset: usize, right: bool) -> usize {
+        if !self.masked
+            && let Some(line) = self.last_layout.as_ref()
+            && let Some(next) = line.visual_caret_step(offset, right)
+        {
+            return self.content.floor_char_boundary(next.min(self.content.len()));
+        }
+        let rtl = self.is_rtl_at(offset);
+        if right == rtl {
+            self.previous_boundary(offset)
+        } else {
+            self.next_boundary(offset)
+        }
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            let cursor = self.cursor_offset();
-            let target = if self.is_rtl_at(cursor) {
-                self.next_boundary(cursor)
-            } else {
-                self.previous_boundary(cursor)
-            };
+            let target = self.visual_step(self.cursor_offset(), false);
             self.move_to(target, window, cx);
         } else {
             let target = if self.is_rtl_at(self.selected_range.start) {
@@ -470,12 +480,7 @@ impl TextInput {
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            let cursor = self.cursor_offset();
-            let target = if self.is_rtl_at(cursor) {
-                self.previous_boundary(cursor)
-            } else {
-                self.next_boundary(cursor)
-            };
+            let target = self.visual_step(self.cursor_offset(), true);
             self.move_to(target, window, cx);
         } else {
             let target = if self.is_rtl_at(self.selected_range.start) {
@@ -488,22 +493,12 @@ impl TextInput {
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = self.cursor_offset();
-        let target = if self.is_rtl_at(cursor) {
-            self.next_boundary(cursor)
-        } else {
-            self.previous_boundary(cursor)
-        };
+        let target = self.visual_step(self.cursor_offset(), false);
         self.select_to(target, window, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        let cursor = self.cursor_offset();
-        let target = if self.is_rtl_at(cursor) {
-            self.previous_boundary(cursor)
-        } else {
-            self.next_boundary(cursor)
-        };
+        let target = self.visual_step(self.cursor_offset(), true);
         self.select_to(target, window, cx);
     }
 

@@ -269,6 +269,56 @@ impl LineLayout {
         rects
     }
 
+    /// Next visual caret boundary to the left (`right = false`) or right (`right = true`)
+    /// for BiDi/RTL lines. Returns `None` for pure-LTR lines so callers can use grapheme steps.
+    pub fn visual_caret_step(&self, offset: usize, right: bool) -> Option<usize> {
+        if self.is_ltr() || self.len == 0 {
+            return None;
+        }
+        let clusters = self.visual_clusters();
+        if clusters.is_empty() {
+            return None;
+        }
+        let mut stops: Vec<usize> = Vec::with_capacity(clusters.len() + 2);
+        stops.push(0);
+        stops.push(self.len);
+        for &(idx, _, _, _, end_idx) in &clusters {
+            stops.push(idx);
+            stops.push(end_idx);
+        }
+        stops.sort_unstable();
+        stops.dedup();
+        stops.sort_by(|&a, &b| {
+            self.x_for_index(a)
+                .as_f32()
+                .total_cmp(&self.x_for_index(b).as_f32())
+                .then_with(|| a.cmp(&b))
+        });
+
+        let pos = stops
+            .iter()
+            .position(|&s| s == offset)
+            .unwrap_or_else(|| {
+                let target_x = self.x_for_index(offset);
+                stops
+                    .iter()
+                    .enumerate()
+                    .min_by(|&(_, &a), &(_, &b)| {
+                        (self.x_for_index(a) - target_x)
+                            .abs()
+                            .as_f32()
+                            .total_cmp(&(self.x_for_index(b) - target_x).abs().as_f32())
+                    })
+                    .map_or(0, |(i, _)| i)
+            });
+
+        if right {
+            Some(stops.get(pos + 1).copied().unwrap_or(stops[pos]))
+        } else {
+            Some(pos.checked_sub(1).and_then(|p| stops.get(p).copied()).unwrap_or(stops[pos]))
+        }
+    }
+
     /// The corresponding Font at the given index
     pub fn font_id_for_index(&self, index: usize) -> Option<FontId> {
         for run in &self.runs {
